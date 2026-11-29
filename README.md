@@ -1,19 +1,12 @@
-<a name="readme-top"></a>
+<a id="readme-top"></a>
 
 <!-- PROJECT SHIELDS -->
 [![Contributors][contributors-shield]][contributors-url]
 [![Forks][forks-shield]][forks-url]
 [![Stargazers][stars-shield]][stars-url]
 [![Issues][issues-shield]][issues-url]
-[![License][license-shield]][license-url]
+[![MIT License][license-shield]][license-url]
 [![LinkedIn][linkedin-shield]][linkedin-url]
-
-
-
-
-
-
-
 
 <!-- TABLE OF CONTENTS -->
 <details>
@@ -22,194 +15,188 @@
     <li>
       <a href="#about-the-project">About The Project</a>
       <ul>
-        <li><a href="#️-description">Description</a></li>
-        <li><a href="#-main-features">Main Features</a></li>
-        <li><a href="#️-built-with">Built With</a></li>
+        <li><a href="#description">Description</a></li>
+        <li><a href="#main-features">Main Features</a></li>
+        <li><a href="#article-pipeline">Article Pipeline</a></li>
+        <li><a href="#built-with">Built With</a></li>
       </ul>
     </li>
     <li>
-      <a href="#-getting-started">Getting Started</a>
+      <a href="#getting-started">Getting Started</a>
       <ul>
-        <li><a href="#-installation">Installation</a></li>
+        <li><a href="#prerequisites">Prerequisites</a></li>
+        <li><a href="#installation">Installation</a></li>
+        <li><a href="#configuration">Configuration</a></li>
+        <li><a href="#usage">Usage</a></li>
+        <li><a href="#tests">Tests, Coverage &amp; CI</a></li>
       </ul>
     </li>
-    <li><a href="#-contributing">Contributing</a>
+    <li>
+      <a href="#contributing">Contributing</a>
       <ul>
-        <li><a href="#-license">License</a></li>
-        <li><a href="#-contact">Contact</a></li>
+        <li><a href="#license">License</a></li>
+        <li><a href="#contact">Contact</a></li>
       </ul>
     </li>
   </ol>
 </details>
 
-
-
-
-
-
-
-
-
-
 <!-- ABOUT THE PROJECT -->
-# 🧠 About The Project
+<a id="about-the-project"></a>
+# 🧠 About The Project — SJVTDM
 
 <p align="center">
-  <a href="https://nabil-labrazi.fr">
-    <img src="public/assets/images/screenshot.png" alt="Screenshot" width="100%" height="400" />
+  <a href="https://github.com/nlabrazi/sjvtdm">
+    <img src="public/assets/images/screenshot.png" alt="SJVTDM Telegram News Bot Screenshot" width="100%" />
   </a>
 </p>
 
-
-
-<!-- DESCRIPTION -->
+<a id="description"></a>
 ### ℹ️ Description
 
-A Telegram bot that automatically centralizes relevant news and updates from RSS feeds and Reddit into a personal or private Telegram channel.
+**SJVTDM** is a Python 3.15 Telegram news aggregation bot that collects fresh tech and gaming news from RSS feeds and Reddit, generates concise French summaries powered by **Gemini** (local **Trafilatura** article extraction + **Gemini URL Context**), deduplicates entries in **PostgreSQL 18**, and publishes formatted briefs to a personal or private Telegram channel.
 
-- 📰 Collects fresh articles from sources like Polygon, Reddit, gHacks, HackerNoon, Les Numeriques, and Tom’s Hardware (`sources/*.py`)
-- ✂️ Generates concise French summaries from the complete article URL with Gemini URL Context
-- 💬 Synthesizes Reddit self-posts with up to five substantive public comments
-- 🛟 Falls back to the local extractive summary when Gemini is unavailable
-- 🖼️ Sends the source image as a Telegram photo with the summary and article link
-- 🧹 Cleans up outdated entries to keep your feed sharp and relevant (`utils/clean_bot_data.py`)
-
----
-
-### 🚀 Main Features
-
-- 🔁 Fetch news via RSS feeds
-- 📥 Aggregate Reddit content
-- 🔗 Follow external Reddit posts to their original articles
-- 🧠 Deduplicate already sent URLs with PostgreSQL
-- ✅ Reject Gemini article summaries when URL retrieval is not confirmed
-- ✍️ Retry remotely generated summaries when they duplicate the source preview
-- 📤 Automatically post grouped content to Telegram
-- 🛟 Fall back to a text-only message when Telegram rejects a remote image
-- ⏳ Retry Telegram sends after rate limiting
-- ⏱️ Run locally for development and testing
-- 🖥️ Run in production on a VPS, typically via cron
-- 📜 Keep separate logs for push, cleanup, and Telegram sends
+- 📰 **Curated Multi-Source Ingestion (`sources/catalog.py`)**: Collects articles from **Polygon**, **gHacks Technology News**, **HackerNoon**, **Les Numeriques**, **Tom's Hardware**, and Reddit (**`/r/technology`**, **`/r/gaming`**).
+- ✂️ **French Summaries with Gemini (`utils/gemini_client.py` + `utils/article_fetcher.py`)**: Extracts article text safely with Trafilatura (rejecting private/loopback hosts) or falls back to verified **Gemini URL Context** (`gemini-3.5-flash-lite`) to craft 2–3 sentence French briefs.
+- 💬 **Reddit Thread Synthesis**: Follows external Reddit posts to their original publisher articles, and synthesizes Reddit self-posts with up to five substantive public comments.
+- 🛟 **Resilient Local Fallback**: Automatically falls back to local extractive summarization (Sumy/NLTK) whenever Gemini is unconfigured, rate-limited, unreachable, or produces a duplicate excerpt.
+- 🖼️ **Rich Telegram Delivery (`telegram/notifier.py`)**: Sends the source image (including Open Graph / Twitter image extraction fallback for gHacks) as a Telegram photo with HTML summary and article link, falling back to text-only messages on image rejection and respecting `Retry-After` rate limits.
+- 🧹 **Automated Retention Cleanup (`utils/clean_bot_data.py`)**: Purges outdated PostgreSQL records beyond `RETENTION_DAYS` (default `3`) to keep storage lean.
 
 ---
 
-### 🧭 Article pipeline
+<a id="main-features"></a>
+## 🚀 Main Features
+
+- 🔁 Fetch news across configured RSS feeds (`sources/rss_fetcher.py`)
+- 📥 Aggregate Reddit content via PRAW (`sources/reddit_fetcher.py`)
+- 🔗 Follow external Reddit posts to their original publisher articles
+- 🧠 Deduplicate already-sent URLs with **PostgreSQL** (`database/db.py`)
+- 🛡️ SSRF-hardened local HTML extraction with `trafilatura` (`utils/article_fetcher.py`)
+- ✅ Verify Gemini URL Context retrieval before accepting remote URL summaries
+- ✍️ Retry generated summaries when they duplicate the source title or preview
+- ⚡ Per-run circuit breaker and per-host URL Context skip thresholds for resilience
+- 📤 Deliver grouped content to Telegram with rate limiting (`MAX_MESSAGES_PER_MINUTE`)
+- 🛟 Fall back to text-only Telegram messages when remote images are rejected
+- ⏳ Retry Telegram deliveries automatically when `Retry-After` is returned
+- ⏱️ Run on demand locally or on a VPS via scheduled cron (`RUN_MODE=bot` / `RUN_MODE=clean`)
+- 📜 Maintain dedicated logs for push runs, cleanup runs, and Telegram sends (`logs/`)
+
+---
+
+<a id="article-pipeline"></a>
+### 🧭 Article Pipeline
 
 ```text
-RSS article ───────────────→ verified Gemini URL Context ─┐
-Reddit external post ──────→ original article URL ────────┤
-Reddit self-post + comments ─→ Gemini text synthesis ─────┤
-                                                          ↓
-                                    French brief (2–3 sentences,
-                                   180–480 characters by default)
-                                                          ↓
-                             Telegram photo + summary + article link
+RSS article ───────────────→ Trafilatura text / verified Gemini URL Context ─┐
+Reddit external post ──────→ original publisher URL ─────────────────────────┤
+Reddit self-post + comments ─→ Gemini text synthesis ────────────────────────┤
+                                                                             ↓
+                                                      French brief (2–3 sentences,
+                                                     180–480 characters by default)
+                                                                             ↓
+                                               Telegram photo + summary + article link
 ```
 
-Gemini receives the public article URL and reads it remotely. No local language
-model or article extraction service is required. The bot verifies that URL
-Context successfully retrieved the page before accepting an article summary.
-If the API key is absent, the quota is exhausted, the page is inaccessible, or
-the generated text duplicates the feed preview, the bot automatically uses its
-local fallback. The minimum length remains a quality target and never causes a
-fetched article to be dropped.
-
-Gemini request logs report the operation, model, elapsed time and failure category
-without logging the API key or response body. Two consecutive timeouts, network
-errors or server errors suspend Gemini for the rest of the current run. HTTP 401,
-403, 404 and 429 suspend it immediately; a new cron run tries again. An HTTP
-`Retry-After` value is logged when provided as a number of seconds. Failures
-specific to one article, such as an inaccessible URL, do not open the circuit.
-The local fallback extracts text in the source language and does not translate it.
-
-For Reddit self-posts, the bot sends the publication and up to five substantive
-public comments directly to Gemini. For external Reddit posts, it summarizes
-the linked publisher article instead of the Reddit metadata.
-
-For gHacks articles without an RSS image, the bot reads the article page’s Open Graph
-or Twitter image metadata after deduplication and before sending.
-
-Images are passed to Telegram by public URL, so the VPS does not download or
-upload the media itself. Telegram link previews are disabled to avoid repeating
-the article title and description. If Telegram explicitly rejects an image, the
-bot retries the article as a text-only message.
+1. **Content Extraction & Gemini Synthesis**: `utils/article_fetcher.py` verifies the hostname resolves strictly to public IP addresses, downloads HTML up to 2 MB, and extracts the main text via `trafilatura` (up to 12,000 characters). When local extraction succeeds, the article text is sent directly to Gemini (`gemini-3.5-flash-lite`, `GEMINI_THINKING_LEVEL=minimal`); otherwise, Gemini fetches the URL remotely via verified **URL Context**.
+2. **Failure Isolation & Local Fallback**: If `GEMINI_API_KEY` is missing, quota is exhausted, the page is inaccessible, or the output copies the feed preview, the bot falls back automatically to local extractive summarization (in the source language). The minimum character length is a quality target and never causes an article to be dropped.
+3. **Circuit Breaker & Logging**: Gemini logs report operation, model, elapsed time, and failure category without ever logging API keys or response bodies. Two consecutive timeouts, network errors, or server errors suspend Gemini for the rest of the run; HTTP `401`, `403`, `404`, and `429` suspend it immediately (logging numeric `Retry-After` headers when present). Per-article failures (e.g. unreachable publisher URLs) do not open the global circuit; two consecutive URL Context failures on a single host skip URL Context for that host when a usable RSS excerpt exists.
+4. **Images & Telegram Delivery**: For gHacks articles without an RSS image, the bot extracts Open Graph or Twitter image metadata after deduplication and before sending. Image URLs are passed directly to Telegram (link previews disabled) without downloading media to the VPS; rejected images trigger a clean text-only retry.
 
 ---
 
-
-
-
-
-
-
-
-
-
-
-
-
-
+<a id="built-with"></a>
 ### 🏗️ Built With
 
-* [![Python][Python.io]][Python-url]
-* [![PostgreSQL][PostgreSQL.js]][PostgreSQL-url]
+* [![Python 3.15][Python.io]][Python-url]
+* [![PostgreSQL 18][PostgreSQL.js]][PostgreSQL-url]
+* [![Gemini API][Gemini.io]][Gemini-url]
+* [![Telegram][Telegram.io]][Telegram-url]
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
-
-
-
-
-
-
-
+---
 
 <!-- GETTING STARTED -->
+<a id="getting-started"></a>
 # ✅ Getting Started
 
-This project runs on 🐍 Python locally for development and testing, then on a VPS for production execution.
-Below are installation instructions for a Python-based project.
+<a id="prerequisites"></a>
+### 📋 Prerequisites
 
+- **Python 3.15** (CI is pinned to `3.15.2`)
+- **PostgreSQL** (CI validates against **PostgreSQL 18**)
+- A Telegram bot token and target chat/channel ID
+- Optional: a free **Gemini API key** from Google AI Studio (for French AI summaries) and **Reddit API credentials** (for subreddit ingestion)
 
-
-
+<a id="installation"></a>
 ### 💻 Installation
 
 ```bash
+# Clone the repository
+git clone https://github.com/nlabrazi/sjvtdm.git
+cd sjvtdm
+
+# Create a virtual environment and install dependencies
 python -m venv venv
-source venv/bin/activate  # or .\venv\Scripts\activate (Windows)
+source venv/bin/activate  # or .\venv\Scripts\activate on Windows
 pip install -r requirements.txt
+
+# Copy the environment template
 cp .env.example .env
 ```
 
-Create a free Gemini API key in Google AI Studio, then set at least:
+<a id="configuration"></a>
+### 🧩 Configuration
+
+Set at least your database connection, Telegram credentials, and Gemini API key in `.env` (see [`.env.example`](.env.example)):
 
 ```dotenv
-GEMINI_API_KEY=your_api_key
+# Required: Telegram delivery
 TELEGRAM_BOT_TOKEN=your_bot_token
 TELEGRAM_CHAT_ID=your_chat_id
-```
 
-Optional summary settings:
+# Required: PostgreSQL (use DATABASE_URL OR PGHOST/PGDATABASE/PGUSER/PGPASSWORD/PGPORT)
+DATABASE_URL=postgresql://user:password@localhost:5432/sjvtdm
 
-```dotenv
+# Recommended: Gemini French summaries
+GEMINI_API_KEY=your_api_key
 GEMINI_MODEL=gemini-3.5-flash-lite
 GEMINI_THINKING_LEVEL=minimal
 GEMINI_TIMEOUT_SECONDS=45
 SUMMARY_MIN_CHARACTERS=180
 SUMMARY_MAX_CHARACTERS=480
+
+# Optional: Reddit ingestion
+REDDIT_CLIENT_ID=
+REDDIT_CLIENT_SECRET=
+REDDIT_USER_AGENT=
+
+# Optional: Runtime tuning
+HTTP_TIMEOUT_SECONDS=10
+HTTP_USER_AGENT=sjvtdm/1.0
+MAX_MESSAGES_PER_MINUTE=20
+MAX_MESSAGES_PER_SOURCE=10
+RETENTION_DAYS=3
 ```
 
-For local runs:
+<a id="usage"></a>
+### ▶️ Usage
+
+Run locally or via VPS cron jobs using [`start.sh`](start.sh):
 
 ```bash
+# Fetch, summarize, deduplicate, and push new articles to Telegram
 RUN_MODE=bot ./start.sh
+
+# Clean up old database entries beyond RETENTION_DAYS
 RUN_MODE=clean ./start.sh
 ```
 
-### Tests and coverage
+<a id="tests"></a>
+### 🧪 Tests, Coverage & CI
 
-Install the development dependencies and run the suite with branch coverage:
+Install development dependencies ([`requirements-dev.txt`](requirements-dev.txt)) and run the `unittest` suite with branch coverage. Coverage is configured in [`.coveragerc`](.coveragerc) with **`branch = True`** and an enforced **80% minimum coverage threshold (`fail_under = 80`)**:
 
 ```bash
 pip install -r requirements-dev.txt
@@ -218,77 +205,59 @@ python -m coverage report
 python -m coverage html
 ```
 
-Open `htmlcov/index.html` for the per-file report. Coverage excludes tests and
-virtual environments. It is a diagnostic tool: there is no arbitrary percentage
-threshold. Tests focus on preventing duplicate posts, preserving failed sends
-for retry, summary fallback behavior, and database integrity.
+Open `htmlcov/index.html` to inspect per-file line and branch coverage. Unit tests under `tests/` cover database logic (`tests/test_db.py`), article fetching & SSRF checks (`tests/test_article_fetcher.py`), Gemini client & fallback policies (`tests/test_gemini_client.py`, `tests/test_summarizer.py`), RSS/Reddit fetchers, Telegram notifications, cleanup, and configuration.
 
-The PostgreSQL integration tests require an explicit `TEST_DATABASE_URL` pointing
-to a **dedicated test database**. They never fall back to the application's
-`DATABASE_URL`. The database user must be allowed to create schemas; each test
-creates a unique schema and removes it afterward.
+#### PostgreSQL Integration Tests
+
+Integration tests under `tests/integration/test_database.py` require an explicit `TEST_DATABASE_URL` pointing to a **dedicated test database** (they never fall back to `DATABASE_URL`). Each test isolates itself in a unique temporary schema and drops it on teardown:
 
 ```bash
 TEST_DATABASE_URL=postgresql://test_user:test_password@localhost:5432/sjvtdm_test \
   python -m coverage run -m unittest discover -s tests -v
 ```
 
-Without `TEST_DATABASE_URL`, the PostgreSQL tests are reported as skipped and
-the unit tests still run. An explicitly configured but unreachable database
-fails the suite. Integration tests exercise real SQL for deduplication,
-transaction rollback, retention boundaries and the legacy UTC timestamp migration.
-External services (Gemini, Telegram and Reddit) remain simulated: these tests do
-not measure the factual quality of generated summaries.
+Without `TEST_DATABASE_URL`, PostgreSQL integration tests are skipped while unit tests (including `tests/test_db.py`) still run; an unreachable configured `TEST_DATABASE_URL` fails the suite. External APIs (Gemini, Telegram, Reddit) are mocked in tests.
 
-GitHub Actions provisions PostgreSQL and runs the complete suite. Jenkins runs
-unit tests by default, plus integration tests when `TEST_DATABASE_URL` is supplied
-for a reachable dedicated database. Both pipelines archive HTML and XML coverage
-reports, including on test failure when coverage data is available. Their coverage
-figures are only comparable when the same tests run.
+#### Continuous Integration & Renovate
+
+- **GitHub Actions ([`.github/workflows/tests.yml`](.github/workflows/tests.yml))**: Runs on **Python 3.15.2** with a **PostgreSQL 18** service container, executing the complete unit + PostgreSQL integration suite, enforcing the 80% branch coverage threshold, and uploading `coverage.xml` and `htmlcov/`.
+- **Jenkins ([`Jenkinsfile`](Jenkinsfile))**: Uses `nabster-ci` on `python:3.15.2` to run unit tests with coverage enforcement, archive `coverage.xml` / `htmlcov/**`, and send Telegram build status notifications.
+- **Renovate ([`renovate.json`](renovate.json))**: Automates dependency updates targeting `staging`.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
-
+---
 
 <!-- CONTRIBUTING -->
+<a id="contributing"></a>
 # 🙌 Contributing
 
-We welcome all contributions! 🛠️ Whether it's fixing a typo, improving documentation, or suggesting a new feature — **every little bit helps**.
+Contributions are welcome. Keep changes focused, documented, and backed by tests when applicable.
 
-To contribute:
-1. 🍴 Fork the repo
-2. 🔧 Create a feature branch (`git checkout -b feat/my-feature`)
-3. 💬 Commit your changes (`git commit -m "feat: add my feature"`)
+1. 🍴 Fork the repository
+2. 🔧 Create a feature branch from `staging` (`git checkout -b feat/my-feature`)
+3. 💬 Commit your changes using [Conventional Commits](https://www.conventionalcommits.org/) (`git commit -m "feat: add my feature"`)
 4. 🚀 Push to your fork (`git push origin feat/my-feature`)
-5. 📨 Open a pull request
-
-Thanks a lot for your support! 💙
+5. 📬 Open a Pull Request targeting `staging`
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
-
-
 
 <!-- LICENSE -->
+<a id="license"></a>
 ### 📄 License
 
-No license file is currently committed in the repository.
-If you want to publish the project under MIT or another license, add the corresponding license file to the repo.
+Distributed under the **MIT License**. See [`LICENSE`](LICENSE) for full terms.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
-
-
 
 <!-- CONTACT -->
+<a id="contact"></a>
 ### 📬 Contact
 
-- 👤 [Linkedin][linkedin-url]
-- 📧 na.labrazi@gmail.com
-- 🔗 [Portfolio](https://nabil-labrazi.fr)
-- 📁 [Project Repository](https://github.com/nlabrazi/sjvtdm)
+- 💼 [LinkedIn][linkedin-url]
+- 🌐 [Portfolio](https://www.nabster.dev/)
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
-
-
 
 <!-- MARKDOWN LINKS & IMAGES -->
 [contributors-shield]: https://img.shields.io/github/contributors/nlabrazi/sjvtdm.svg?style=for-the-badge
@@ -299,50 +268,15 @@ If you want to publish the project under MIT or another license, add the corresp
 [stars-url]: https://github.com/nlabrazi/sjvtdm/stargazers
 [issues-shield]: https://img.shields.io/github/issues/nlabrazi/sjvtdm.svg?style=for-the-badge
 [issues-url]: https://github.com/nlabrazi/sjvtdm/issues
-[license-shield]: https://img.shields.io/github/license/nlabrazi/sjvtdm.svg?style=for-the-badge
-[license-url]: https://github.com/nlabrazi/sjvtdm
+[license-shield]: https://img.shields.io/badge/license-MIT-green?style=for-the-badge
+[license-url]: LICENSE
 [linkedin-shield]: https://img.shields.io/badge/-LinkedIn-black.svg?style=for-the-badge&logo=linkedin&colorB=555
-[linkedin-url]: https://linkedin.com/in/nabil-labrazi
-[product-screenshot]: public/assets/images/screenshot.png
-[Next.js]: https://img.shields.io/badge/next.js-000000?style=for-the-badge&logo=nextdotjs&logoColor=white
-[Next-url]: https://nextjs.org/
-[Rails.js]: https://img.shields.io/badge/rails-%23CC0000.svg?style=for-the-badge&logo=ruby-on-rails&logoColor=white
-[Rails-url]: https://rubyonrails.org/
-[React.js]: https://img.shields.io/badge/React-20232A?style=for-the-badge&logo=react&logoColor=61DAFB
-[React-url]: https://reactjs.org/
-[Ruby.js]: https://img.shields.io/badge/ruby-%23CC342D.svg?style=for-the-badge&logo=ruby&logoColor=white
-[Ruby-url]: https://www.ruby-lang.org/en/
-[Vue.js]: https://img.shields.io/badge/Vue.js-35495E?style=for-the-badge&logo=vuedotjs&logoColor=4FC08D
-[Vue-url]: https://vuejs.org/
-[Angular.io]: https://img.shields.io/badge/Angular-DD0031?style=for-the-badge&logo=angular&logoColor=white
-[Angular-url]: https://angular.io/
-[Svelte.dev]: https://img.shields.io/badge/Svelte-4A4A55?style=for-the-badge&logo=svelte&logoColor=FF3E00
-[Svelte-url]: https://svelte.dev/
-[Laravel.com]: https://img.shields.io/badge/Laravel-FF2D20?style=for-the-badge&logo=laravel&logoColor=white
-[Laravel-url]: https://laravel.com
-[Bootstrap.com]: https://img.shields.io/badge/Bootstrap-563D7C?style=for-the-badge&logo=bootstrap&logoColor=white
-[Bootstrap-url]: https://getbootstrap.com
-[JQuery.com]: https://img.shields.io/badge/jQuery-0769AD?style=for-the-badge&logo=jquery&logoColor=white
-[JQuery-url]: https://jquery.com
-[Javascript.js]: https://img.shields.io/badge/javascript-%23323330.svg?style=for-the-badge&logo=javascript&logoColor=%23F7DF1E
-[Javascript-url]: https://developer.mozilla.org/en-US/docs/Web/JavaScript
-[NodeJs.js]: https://img.shields.io/badge/node.js-6DA55F?style=for-the-badge&logo=node.js&logoColor=white
-[NodeJs-url]: https://nodejs.org/en/
-[TypeScript.js]: https://img.shields.io/badge/typescript-%23007ACC.svg?style=for-the-badge&logo=typescript&logoColor=white
-[TypeScript-url]: https://www.typescriptlang.org/
-[RxJS.js]: https://img.shields.io/badge/rxjs-%23B7178C.svg?style=for-the-badge&logo=reactivex&logoColor=white
-[RxJS-url]: https://rxjs.dev/
-[NestJs.io]: https://img.shields.io/badge/nestjs-E0234E?style=for-the-badge&logo=nestjs&logoColor=white
-[NestJs-url]: https://nestjs.com/
-[Prisma.io]: https://img.shields.io/badge/Prisma-3982CE?style=for-the-badge&logo=Prisma&logoColor=white
-[Prisma-url]: https://www.prisma.io/
-[Python.io]: https://img.shields.io/badge/python-3670A0?style=for-the-badge&logo=python&logoColor=ffdd54
+[linkedin-url]: https://www.linkedin.com/in/nabil-labrazi/
+[Python.io]: https://img.shields.io/badge/Python%203.15-3776AB?style=for-the-badge&logo=python&logoColor=white
 [Python-url]: https://www.python.org/
-[Docker.io]: https://img.shields.io/badge/docker-2496ED?style=for-the-badge&logo=docker&logoColor=white
-[Docker-url]: https://www.docker.com/
-[PostgreSQL.js]: https://img.shields.io/badge/postgresql-316192?style=for-the-badge&logo=postgresql&logoColor=white
+[PostgreSQL.js]: https://img.shields.io/badge/PostgreSQL%2018-316192?style=for-the-badge&logo=postgresql&logoColor=white
 [PostgreSQL-url]: https://www.postgresql.org/
-[TailwindCSS.js]: https://img.shields.io/badge/tailwindcss-06B6D4?style=for-the-badge&logo=tailwindcss&logoColor=white
-[TailwindCSS-url]: https://tailwindcss.com/
-[Stimulus.js]: https://img.shields.io/badge/stimulus-0a0a0a?style=for-the-badge&logo=stimulus&logoColor=white
-[Stimulus-url]: https://stimulus.hotwired.dev/
+[Gemini.io]: https://img.shields.io/badge/Gemini%20API-8E75B2?style=for-the-badge&logo=googlegemini&logoColor=white
+[Gemini-url]: https://ai.google.dev/
+[Telegram.io]: https://img.shields.io/badge/Telegram-26A5E4?style=for-the-badge&logo=telegram&logoColor=white
+[Telegram-url]: https://core.telegram.org/bots
