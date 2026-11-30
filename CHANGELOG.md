@@ -1,6 +1,96 @@
 # Changelog
 
+All notable changes to **SJVTDM** will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
 ## [Unreleased]
+
+## [v0.10.6] - 2026-11-19
+
+### Changed
+
+- Update coverage configuration to fail under 80%
+- Add comprehensive tests for database module
+
+## [v0.10.5] - 2026-11-12
+
+### Changed
+
+- Pin GitHub Actions Python to 3.15.2
+- Align Jenkins Python to 3.15.2
+
+## [v0.10.4] - 2026-11-12
+
+### Changed
+
+- Update postgres docker tag to v18
+- Update actions/upload-artifact action to v7
+- Update actions/setup-python action to v7
+- Update actions/checkout action to v7
+- Update dependency python to 3.15
+- Update dependency coverage to v7.17.3
+
+## [v0.10.3] - 2026-11-12
+
+### Changed
+
+- Add renovate configuration file
+
+## [v0.10.2] - 2026-11-04
+
+### Changed
+
+- Update gemini configuration and add article fetching capability
+
+## [v0.10.1] - 2026-11-04
+
+### Fixed
+
+- Improve url context failure error messaging
+
+## [v0.10.0] - 2026-11-02
+
+### Added
+
+- Add circuit breaker for gemini api with detailed logging
+
+## [v0.9.0] - 2026-09-25
+
+### Added
+
+- Add proxy fallback for gHacks article fetching
+
+## [v0.8.0] - 2026-09-24
+
+### Added
+
+- Add fallback image retrieval for gHacks articles
+
+### Changed
+
+- Setup test coverage and CI/CD pipelines
+
+## [v0.7.2] - 2026-09-20
+
+### Changed
+
+- Use virtual environment for python dependencies and tests
+
+## [v0.7.1] - 2026-09-19
+
+### Changed
+
+- Add Jenkinsfile for CI pipeline
+
+## [v0.7.0] - 2026-09-03
+
+### Added
+
+- Enhance article fallback handling and message formatting
+
+## [v0.6.0] - 2026-07-30
 
 ### Added
 - génération de résumés français via Gemini URL Context, sans modèle local
