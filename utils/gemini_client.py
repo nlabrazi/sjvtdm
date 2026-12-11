@@ -1,9 +1,11 @@
+import ipaddress
 import logging
 import re
 import time
 from urllib.parse import urlparse
 
 import requests
+from requests.adapters import HTTPAdapter
 
 
 GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
@@ -62,6 +64,24 @@ def clean_generated_summary(text: str, max_characters: int) -> str:
     return shortened.rstrip(" ,;:-") + "…"
 
 
+class IPv4HTTPAdapter(HTTPAdapter):
+    """Force outbound connections on this session to bind an IPv4 source socket."""
+
+    def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
+        pool_kwargs.setdefault("source_address", (str(ipaddress.IPv4Address(0)), 0))
+        return super().init_poolmanager(connections, maxsize, block=block, **pool_kwargs)
+
+
+def build_gemini_http_client(*, force_ipv4: bool = True):
+    if not force_ipv4:
+        return requests
+    session = requests.Session()
+    adapter = IPv4HTTPAdapter()
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    return session
+
+
 class GeminiSummaryClient:
     def __init__(
         self,
@@ -69,9 +89,10 @@ class GeminiSummaryClient:
         model: str = "gemini-3.5-flash-lite",
         thinking_level: str = "minimal",
         timeout_seconds: float = 45,
-        http_client=requests,
+        http_client=None,
         endpoint: str = GEMINI_INTERACTIONS_URL,
         article_fetcher=None,
+        force_ipv4: bool = True,
     ):
         # Callable url -> article text ("" when unavailable). When set, pages are
         # downloaded locally so Gemini does not depend on Google's URL fetcher.
@@ -80,11 +101,21 @@ class GeminiSummaryClient:
         self.model = model
         self.thinking_level = thinking_level
         self.timeout_seconds = timeout_seconds
-        self.http_client = http_client
+        self.force_ipv4 = force_ipv4
+        self._owns_http_client = http_client is None and force_ipv4
+        self.http_client = (
+            http_client
+            if http_client is not None
+            else build_gemini_http_client(force_ipv4=force_ipv4)
+        )
         self.endpoint = endpoint
         self._consecutive_failures = 0
         self._circuit_open = False
         self._url_context_failures: dict[str, int] = {}
+
+    def close(self) -> None:
+        if self._owns_http_client and hasattr(self.http_client, "close"):
+            self.http_client.close()
 
     def _record_failure(self, *, permanent: bool = False) -> None:
         self._consecutive_failures += 1
@@ -148,6 +179,41 @@ class GeminiSummaryClient:
                     statuses.add("other")
 
         return ",".join(sorted(statuses)) if statuses else "missing_status"
+
+    @staticmethod
+    def _extract_http_error_reason(response) -> str:
+        """Classify Gemini API error payloads into a closed set of safe reason codes."""
+        if response is None:
+            return "unknown"
+        try:
+            payload = response.json()
+        except Exception:
+            return "unknown"
+        if not isinstance(payload, dict):
+            return "unknown"
+        error = payload.get("error")
+        if not isinstance(error, dict):
+            return "unknown"
+
+        message = str(error.get("message") or "").lower()
+        code = str(error.get("code") or "").lower()
+        err_status = str(error.get("status") or "").upper()
+
+        if "location is not supported" in message:
+            return "location_unsupported"
+        if "api key" in message or err_status == "UNAUTHENTICATED":
+            return "api_key_invalid"
+        if err_status == "RESOURCE_EXHAUSTED" or "quota" in message:
+            return "quota_exceeded"
+        if err_status == "FAILED_PRECONDITION" or code == "failed_precondition":
+            return "failed_precondition"
+        if err_status == "INVALID_ARGUMENT" or code == "invalid_request":
+            return "invalid_request"
+        if err_status == "PERMISSION_DENIED":
+            return "permission_denied"
+        if err_status == "NOT_FOUND":
+            return "not_found"
+        return "unknown"
 
     def _request_summary(
         self,
@@ -217,8 +283,13 @@ class GeminiSummaryClient:
         except requests.HTTPError as exc:
             status = getattr(response, "status_code", None)
             status = status if isinstance(status, int) and 100 <= status <= 599 else None
-            if status in {401, 403, 404, 429} or (status is not None and status >= 500):
-                self._record_failure(permanent=status in {401, 403, 404, 429})
+            error_reason = self._extract_http_error_reason(response)
+            permanent_error = status in {401, 403, 404, 429} or error_reason in {
+                "location_unsupported",
+                "api_key_invalid",
+            }
+            if permanent_error or (status is not None and status >= 500):
+                self._record_failure(permanent=permanent_error)
             else:
                 self._consecutive_failures = 0
             retry_after = getattr(response, "headers", {}).get("Retry-After", "")
@@ -229,8 +300,18 @@ class GeminiSummaryClient:
                 and len(retry_after) <= 8
             ):
                 retry_after = "unknown"
-            log_failure("http", status=status or "unknown", retry_after=retry_after)
-            raise GeminiSummaryError(f"Gemini request failed (HTTP {status or 'unknown'}).") from exc
+            log_failure(
+                "http",
+                status=status or "unknown",
+                reason=error_reason,
+                retry_after=retry_after,
+            )
+            detail = (
+                f"HTTP {status or 'unknown'}, {error_reason}"
+                if error_reason != "unknown"
+                else f"HTTP {status or 'unknown'}"
+            )
+            raise GeminiSummaryError(f"Gemini request failed ({detail}).") from exc
         except ValueError as exc:
             self._consecutive_failures = 0
             log_failure("invalid_json")

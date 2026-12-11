@@ -18,10 +18,23 @@ HTTP_USER_AGENT = os.getenv("HTTP_USER_AGENT", "sjvtdm/1.0")
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 
+def parse_bool_env(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    normalized = raw.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    return default
+
+
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 GEMINI_THINKING_LEVEL = os.getenv("GEMINI_THINKING_LEVEL", "minimal").strip().lower()
 GEMINI_TIMEOUT_SECONDS = float(os.getenv("GEMINI_TIMEOUT_SECONDS", "45"))
+GEMINI_FORCE_IPV4 = parse_bool_env("GEMINI_FORCE_IPV4", True)
 SUMMARY_MIN_CHARACTERS = int(os.getenv("SUMMARY_MIN_CHARACTERS", "180"))
 SUMMARY_MAX_CHARACTERS = int(os.getenv("SUMMARY_MAX_CHARACTERS", "480"))
 

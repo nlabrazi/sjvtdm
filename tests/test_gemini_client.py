@@ -1,3 +1,4 @@
+import json
 import unittest
 from unittest.mock import Mock
 
@@ -7,6 +8,8 @@ from utils.gemini_client import (
     GEMINI_INTERACTIONS_URL,
     GeminiSummaryClient,
     GeminiSummaryError,
+    IPv4HTTPAdapter,
+    build_gemini_http_client,
     clean_generated_summary,
     is_valid_article_url,
 )
@@ -104,6 +107,91 @@ class GeminiSummaryClientTests(unittest.TestCase):
         with self.assertRaisesRegex(GeminiSummaryError, "circuit is open"):
             client.summarize_discussion("title", "body", [])
         self.assertEqual(http.post.call_count, 3)
+
+    def test_location_unsupported_400_logs_safe_reason_and_opens_circuit_immediately(self):
+        response = self.http_error(400)
+        response._content = json.dumps(
+            {
+                "error": {
+                    "message": "User location is not supported for the API use. secret-key",
+                    "code": "invalid_request",
+                }
+            }
+        ).encode("utf-8")
+        http = Mock()
+        http.post.return_value = response
+        client = GeminiSummaryClient("secret-key", http_client=http)
+
+        with self.assertLogs("cron_push_logger", level="WARNING") as captured:
+            with self.assertRaisesRegex(GeminiSummaryError, "HTTP 400, location_unsupported"):
+                client.summarize_discussion("title", "body", [])
+            with self.assertRaisesRegex(GeminiSummaryError, "circuit is open"):
+                client.summarize_discussion("title", "body", [])
+
+        self.assertEqual(http.post.call_count, 1)
+        logs = "\n".join(captured.output)
+        self.assertIn("status=400", logs)
+        self.assertIn("reason=location_unsupported", logs)
+        self.assertNotIn("secret-key", logs)
+
+    def test_generic_invalid_request_400_logs_safe_reason_without_opening_circuit(self):
+        response = self.http_error(400)
+        response._content = json.dumps(
+            {
+                "error": {
+                    "message": "Bad payload containing secret-key",
+                    "code": "invalid_request",
+                }
+            }
+        ).encode("utf-8")
+        http = Mock()
+        http.post.return_value = response
+        client = GeminiSummaryClient("secret-key", http_client=http)
+
+        with self.assertLogs("cron_push_logger", level="WARNING") as captured:
+            for _ in range(2):
+                with self.assertRaisesRegex(GeminiSummaryError, "HTTP 400, invalid_request"):
+                    client.summarize_discussion("title", "body", [])
+
+        self.assertEqual(http.post.call_count, 2)
+        self.assertFalse(client._circuit_open)
+        logs = "\n".join(captured.output)
+        self.assertIn("reason=invalid_request", logs)
+        self.assertNotIn("secret-key", logs)
+
+    def test_error_reason_classifier_covers_allowlisted_google_errors(self):
+        cases = [
+            ({"error": {"message": "API key not valid."}}, "api_key_invalid"),
+            ({"error": {"status": "RESOURCE_EXHAUSTED"}}, "quota_exceeded"),
+            ({"error": {"status": "FAILED_PRECONDITION"}}, "failed_precondition"),
+            ({"error": {"status": "PERMISSION_DENIED"}}, "permission_denied"),
+            ({"error": {"status": "NOT_FOUND"}}, "not_found"),
+            ({"error": {"message": "unrecognized raw detail"}}, "unknown"),
+        ]
+        for payload, expected in cases:
+            with self.subTest(expected=expected):
+                response = self.http_error(400)
+                response._content = json.dumps(payload).encode("utf-8")
+                self.assertEqual(GeminiSummaryClient._extract_http_error_reason(response), expected)
+
+    def test_default_http_client_forces_ipv4_when_enabled(self):
+        session = build_gemini_http_client(force_ipv4=True)
+        try:
+            self.assertIsInstance(session, requests.Session)
+            https_adapter = session.get_adapter("https://generativelanguage.googleapis.com")
+            self.assertIsInstance(https_adapter, IPv4HTTPAdapter)
+            self.assertEqual(
+                https_adapter.poolmanager.connection_pool_kw.get("source_address"),
+                ("0.0.0.0", 0),
+            )
+        finally:
+            session.close()
+
+        self.assertIs(build_gemini_http_client(force_ipv4=False), requests)
+
+        client = GeminiSummaryClient("key")
+        self.assertIsInstance(client.http_client, requests.Session)
+        client.close()
 
     def test_success_resets_consecutive_failures(self):
         http = Mock()
