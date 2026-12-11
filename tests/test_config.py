@@ -49,3 +49,19 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 config.get_database_connection_kwargs()
 
+    def test_parse_bool_env_handles_defaults_and_common_values(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertTrue(config.parse_bool_env("GEMINI_FORCE_IPV4", True))
+            self.assertFalse(config.parse_bool_env("GEMINI_FORCE_IPV4", False))
+
+        for truthy in ("1", "true", "TRUE", "yes", "on"):
+            with patch.dict(os.environ, {"GEMINI_FORCE_IPV4": truthy}, clear=True):
+                self.assertTrue(config.parse_bool_env("GEMINI_FORCE_IPV4", False))
+
+        for falsy in ("0", "false", "FALSE", "no", "off"):
+            with patch.dict(os.environ, {"GEMINI_FORCE_IPV4": falsy}, clear=True):
+                self.assertFalse(config.parse_bool_env("GEMINI_FORCE_IPV4", True))
+
+        with patch.dict(os.environ, {"GEMINI_FORCE_IPV4": "invalid"}, clear=True):
+            self.assertTrue(config.parse_bool_env("GEMINI_FORCE_IPV4", True))
+
