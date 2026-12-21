@@ -34,6 +34,40 @@ URL_CONTEXT_HOST_FAILURE_LIMIT = 2
 # Below this size an RSS excerpt is too thin to summarize without inventing facts.
 MIN_EXCERPT_CHARACTERS = 60
 
+# Bounded retry settings for transient Gemini HTTP errors (429 rate limit, 5xx overload).
+MAX_TRANSIENT_HTTP_RETRIES = 2
+DEFAULT_RETRY_DELAY_SECONDS = 5.0
+MAX_RETRY_AFTER_SECONDS = 65.0
+TRANSIENT_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
+
+# Closed allowlist mapping Interactions API snake_case error codes to safe log reasons.
+INTERACTIONS_ERROR_CODES = {
+    "invalid_request": "invalid_request",
+    "failed_precondition": "failed_precondition",
+    "parameter_unknown": "invalid_request",
+    "authentication": "api_key_invalid",
+    "payment_required": "payment_required",
+    "permission_denied": "permission_denied",
+    "not_found": "not_found",
+    "model_not_found": "model_not_found",
+    "rate_limit_exceeded": "rate_limit_exceeded",
+    "too_many_requests": "too_many_requests",
+    "quota_exceeded": "quota_exceeded",
+    "api_error": "api_error",
+    "service_unavailable": "service_unavailable",
+    "deadline_exceeded": "deadline_exceeded",
+}
+
+PERMANENT_HTTP_STATUSES = frozenset({401, 402, 403, 404})
+PERMANENT_ERROR_REASONS = frozenset(
+    {
+        "location_unsupported",
+        "api_key_invalid",
+        "payment_required",
+        "quota_exceeded",
+    }
+)
+
 
 def source_key(url: str) -> str:
     host = (urlparse((url or "").strip()).hostname or "").lower()
@@ -93,6 +127,8 @@ class GeminiSummaryClient:
         endpoint: str = GEMINI_INTERACTIONS_URL,
         article_fetcher=None,
         force_ipv4: bool = True,
+        sleep_fn=time.sleep,
+        max_transient_retries: int = MAX_TRANSIENT_HTTP_RETRIES,
     ):
         # Callable url -> article text ("" when unavailable). When set, pages are
         # downloaded locally so Gemini does not depend on Google's URL fetcher.
@@ -102,6 +138,8 @@ class GeminiSummaryClient:
         self.thinking_level = thinking_level
         self.timeout_seconds = timeout_seconds
         self.force_ipv4 = force_ipv4
+        self.sleep_fn = sleep_fn
+        self.max_transient_retries = max(0, int(max_transient_retries))
         self._owns_http_client = http_client is None and force_ipv4
         self.http_client = (
             http_client
@@ -196,24 +234,60 @@ class GeminiSummaryClient:
             return "unknown"
 
         message = str(error.get("message") or "").lower()
-        code = str(error.get("code") or "").lower()
-        err_status = str(error.get("status") or "").upper()
+        code = str(error.get("code") or "").strip().lower()
+        err_status = str(error.get("status") or "").strip().upper()
 
         if "location is not supported" in message:
             return "location_unsupported"
-        if "api key" in message or err_status == "UNAUTHENTICATED":
+        if "api key" in message:
+            return "api_key_invalid"
+        if code in INTERACTIONS_ERROR_CODES:
+            return INTERACTIONS_ERROR_CODES[code]
+        if err_status == "UNAUTHENTICATED":
             return "api_key_invalid"
         if err_status == "RESOURCE_EXHAUSTED" or "quota" in message:
             return "quota_exceeded"
-        if err_status == "FAILED_PRECONDITION" or code == "failed_precondition":
+        if err_status == "FAILED_PRECONDITION":
             return "failed_precondition"
-        if err_status == "INVALID_ARGUMENT" or code == "invalid_request":
+        if err_status == "INVALID_ARGUMENT":
             return "invalid_request"
         if err_status == "PERMISSION_DENIED":
             return "permission_denied"
         if err_status == "NOT_FOUND":
             return "not_found"
+        if err_status == "UNAVAILABLE":
+            return "service_unavailable"
+        if err_status == "DEADLINE_EXCEEDED":
+            return "deadline_exceeded"
         return "unknown"
+
+    @staticmethod
+    def _parse_retry_after(response) -> tuple[str, int | None]:
+        """Safely parse numeric Retry-After header for logging and bounded backoff."""
+        raw = getattr(response, "headers", {}).get("Retry-After", "")
+        if (
+            isinstance(raw, str)
+            and raw.isascii()
+            and raw.isdigit()
+            and len(raw) <= 8
+        ):
+            return raw, int(raw)
+        return "unknown", None
+
+    @staticmethod
+    def _compute_retry_delay(
+        status: int | None,
+        retry_after_seconds: int | None,
+        attempt: int,
+    ) -> float | None:
+        """Return bounded retry delay in seconds, or None if waiting is unreasonable."""
+        if retry_after_seconds is not None:
+            if retry_after_seconds > MAX_RETRY_AFTER_SECONDS:
+                return None
+            if status == 429:
+                return min(float(retry_after_seconds) + 1.0, MAX_RETRY_AFTER_SECONDS)
+            return max(1.0, float(retry_after_seconds))
+        return min(DEFAULT_RETRY_DELAY_SECONDS * (2**attempt), MAX_RETRY_AFTER_SECONDS)
 
     def _request_summary(
         self,
@@ -258,72 +332,101 @@ class GeminiSummaryClient:
                 category, extra, safe_model, operation, time.monotonic() - start,
             )
 
-        response = None
-        try:
-            response = self.http_client.post(
-                self.endpoint,
-                headers=headers,
-                json=request_payload,
-                timeout=self.timeout_seconds,
-            )
-            response.raise_for_status()
-            response_payload = response.json()
-            if not isinstance(response_payload, dict):
-                raise ValueError("Unexpected JSON response type")
-        except requests.Timeout as exc:
-            if isinstance(exc, requests.ConnectTimeout):
-                category = "connect_timeout"
-            elif isinstance(exc, requests.ReadTimeout):
-                category = "read_timeout"
-            else:
-                category = "timeout"
-            self._record_failure()
-            log_failure(category)
-            raise GeminiSummaryError(f"Gemini request failed ({category}).") from exc
-        except requests.HTTPError as exc:
-            status = getattr(response, "status_code", None)
-            status = status if isinstance(status, int) and 100 <= status <= 599 else None
-            error_reason = self._extract_http_error_reason(response)
-            permanent_error = status in {401, 403, 404, 429} or error_reason in {
-                "location_unsupported",
-                "api_key_invalid",
-            }
-            if permanent_error or (status is not None and status >= 500):
-                self._record_failure(permanent=permanent_error)
-            else:
+        total_retry_sleep = 0.0
+        attempt = 0
+        response_payload = None
+        while True:
+            response = None
+            try:
+                response = self.http_client.post(
+                    self.endpoint,
+                    headers=headers,
+                    json=request_payload,
+                    timeout=self.timeout_seconds,
+                )
+                response.raise_for_status()
+                response_payload = response.json()
+                if not isinstance(response_payload, dict):
+                    raise ValueError("Unexpected JSON response type")
+                break
+            except requests.Timeout as exc:
+                if isinstance(exc, requests.ConnectTimeout):
+                    category = "connect_timeout"
+                elif isinstance(exc, requests.ReadTimeout):
+                    category = "read_timeout"
+                else:
+                    category = "timeout"
+                self._record_failure()
+                log_failure(category)
+                raise GeminiSummaryError(f"Gemini request failed ({category}).") from exc
+            except requests.HTTPError as exc:
+                status = getattr(response, "status_code", None)
+                status = status if isinstance(status, int) and 100 <= status <= 599 else None
+                error_reason = self._extract_http_error_reason(response)
+                retry_after_str, retry_after_seconds = self._parse_retry_after(response)
+
+                is_long_rate_limit = (
+                    status == 429
+                    and retry_after_seconds is not None
+                    and retry_after_seconds > MAX_RETRY_AFTER_SECONDS
+                )
+                permanent_error = (
+                    status in PERMANENT_HTTP_STATUSES
+                    or error_reason in PERMANENT_ERROR_REASONS
+                    or is_long_rate_limit
+                )
+                is_transient_http = (
+                    not permanent_error
+                    and status in TRANSIENT_HTTP_STATUSES
+                )
+                if is_transient_http and attempt < self.max_transient_retries:
+                    delay = self._compute_retry_delay(status, retry_after_seconds, attempt)
+                    if delay is not None and (total_retry_sleep + delay) <= MAX_RETRY_AFTER_SECONDS:
+                        attempt += 1
+                        total_retry_sleep += delay
+                        log.warning(
+                            "Gemini transient error: status=%s reason=%s retry_after=%s "
+                            "retrying_in=%.0fs attempt=%s/%s model=%s operation=%s",
+                            status,
+                            error_reason,
+                            retry_after_str,
+                            delay,
+                            attempt,
+                            self.max_transient_retries,
+                            safe_model,
+                            operation,
+                        )
+                        self.sleep_fn(delay)
+                        continue
+
+                if permanent_error or (status is not None and (status >= 500 or status == 429)):
+                    self._record_failure(permanent=permanent_error)
+                else:
+                    self._consecutive_failures = 0
+                log_failure(
+                    "http",
+                    status=status or "unknown",
+                    reason=error_reason,
+                    retry_after=retry_after_str,
+                )
+                detail = (
+                    f"HTTP {status or 'unknown'}, {error_reason}"
+                    if error_reason != "unknown"
+                    else f"HTTP {status or 'unknown'}"
+                )
+                raise GeminiSummaryError(f"Gemini request failed ({detail}).") from exc
+            except ValueError as exc:
                 self._consecutive_failures = 0
-            retry_after = getattr(response, "headers", {}).get("Retry-After", "")
-            if not (
-                isinstance(retry_after, str)
-                and retry_after.isascii()
-                and retry_after.isdigit()
-                and len(retry_after) <= 8
-            ):
-                retry_after = "unknown"
-            log_failure(
-                "http",
-                status=status or "unknown",
-                reason=error_reason,
-                retry_after=retry_after,
-            )
-            detail = (
-                f"HTTP {status or 'unknown'}, {error_reason}"
-                if error_reason != "unknown"
-                else f"HTTP {status or 'unknown'}"
-            )
-            raise GeminiSummaryError(f"Gemini request failed ({detail}).") from exc
-        except ValueError as exc:
-            self._consecutive_failures = 0
-            log_failure("invalid_json")
-            raise GeminiSummaryError("Gemini request failed (invalid JSON response).") from exc
-        except requests.ConnectionError as exc:
-            self._record_failure()
-            log_failure("connection")
-            raise GeminiSummaryError("Gemini request failed (connection).") from exc
-        except requests.RequestException as exc:
-            self._record_failure()
-            log_failure("network")
-            raise GeminiSummaryError("Gemini request failed (network).") from exc
+                log_failure("invalid_json")
+                raise GeminiSummaryError("Gemini request failed (invalid JSON response).") from exc
+            except requests.ConnectionError as exc:
+                self._record_failure()
+                log_failure("connection")
+                raise GeminiSummaryError("Gemini request failed (connection).") from exc
+            except requests.RequestException as exc:
+                self._record_failure()
+                log_failure("network")
+                raise GeminiSummaryError("Gemini request failed (network).") from exc
         self._consecutive_failures = 0
         log.info(
             "Gemini request completed: model=%s operation=%s duration=%.2fs",
