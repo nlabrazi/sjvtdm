@@ -78,35 +78,154 @@ class GeminiSummaryClientTests(unittest.TestCase):
             new_run.summarize_discussion("title", "body", [])
         self.assertEqual(http.post.call_count, 3)
 
-    def test_http_auth_and_quota_open_circuit_without_exposing_response(self):
-        for status in (401, 403, 404, 429):
-            with self.subTest(status=status):
+    def test_http_auth_billing_and_daily_quota_open_circuit_without_exposing_response(self):
+        cases = [
+            (401, {"error": {"code": "authentication", "message": "secret-key"}}, "api_key_invalid"),
+            (402, {"error": {"code": "payment_required", "message": "secret-key"}}, "payment_required"),
+            (403, {"error": {"code": "permission_denied", "message": "secret-key"}}, "permission_denied"),
+            (404, {"error": {"code": "model_not_found", "message": "secret-key"}}, "model_not_found"),
+            (429, {"error": {"code": "quota_exceeded", "message": "secret-key"}}, "quota_exceeded"),
+        ]
+        for status, payload, expected_reason in cases:
+            with self.subTest(status=status, reason=expected_reason):
                 response = self.http_error(status, {"Retry-After": "17"})
-                response._content = b"secret-key and sensitive response"
+                response._content = json.dumps(payload).encode("utf-8")
                 http = Mock()
                 http.post.return_value = response
-                client = GeminiSummaryClient("secret-key", http_client=http)
+                sleeps = []
+                client = GeminiSummaryClient("secret-key", http_client=http, sleep_fn=sleeps.append)
                 with self.assertLogs("cron_push_logger", level="WARNING") as captured:
                     with self.assertRaisesRegex(GeminiSummaryError, f"HTTP {status}"):
                         client.summarize_discussion("title", "body", [])
                     with self.assertRaisesRegex(GeminiSummaryError, "circuit is open"):
                         client.summarize_discussion("title", "body", [])
                 self.assertEqual(http.post.call_count, 1)
+                self.assertEqual(sleeps, [])
                 logs = "\n".join(captured.output)
                 self.assertIn(f"status={status}", logs)
+                self.assertIn(f"reason={expected_reason}", logs)
                 self.assertIn("retry_after=17", logs)
                 self.assertNotIn("secret-key", logs)
 
-    def test_server_errors_open_circuit_but_bad_request_does_not(self):
+    def test_transient_429_rate_limit_retries_with_retry_after_and_succeeds(self):
+        rate_limited = self.http_error(429, {"Retry-After": "55"})
+        rate_limited._content = json.dumps(
+            {"error": {"code": "rate_limit_exceeded", "message": "RPM exceeded secret-key"}}
+        ).encode("utf-8")
         http = Mock()
-        http.post.side_effect = [self.http_error(400), self.http_error(503), self.http_error(503)]
-        client = GeminiSummaryClient("key", http_client=http)
+        http.post.side_effect = [rate_limited, self._text_response("Résumé après attente.")]
+        sleeps = []
+        client = GeminiSummaryClient("secret-key", http_client=http, sleep_fn=sleeps.append)
+
+        with self.assertLogs("cron_push_logger", level="WARNING") as captured:
+            summary = client.summarize_discussion("title", "body", [])
+
+        self.assertEqual(summary, "Résumé après attente.")
+        self.assertEqual(http.post.call_count, 2)
+        self.assertEqual(sleeps, [56.0])
+        self.assertFalse(client._circuit_open)
+        logs = "\n".join(captured.output)
+        self.assertIn("status=429", logs)
+        self.assertIn("reason=rate_limit_exceeded", logs)
+        self.assertIn("retry_after=55", logs)
+        self.assertNotIn("secret-key", logs)
+
+    def test_429_with_excessive_retry_after_opens_circuit_without_sleeping(self):
+        rate_limited = self.http_error(429, {"Retry-After": "3600"})
+        rate_limited._content = json.dumps(
+            {"error": {"code": "rate_limit_exceeded", "message": "Try again tomorrow"}}
+        ).encode("utf-8")
+        http = Mock()
+        http.post.return_value = rate_limited
+        sleeps = []
+        client = GeminiSummaryClient("secret-key", http_client=http, sleep_fn=sleeps.append)
+
+        with self.assertRaisesRegex(GeminiSummaryError, "HTTP 429, rate_limit_exceeded"):
+            client.summarize_discussion("title", "body", [])
+        with self.assertRaisesRegex(GeminiSummaryError, "circuit is open"):
+            client.summarize_discussion("title", "body", [])
+
+        self.assertEqual(http.post.call_count, 1)
+        self.assertEqual(sleeps, [])
+
+    def test_transient_503_retries_with_retry_after_and_succeeds(self):
+        overloaded = self.http_error(503, {"Retry-After": "30"})
+        overloaded._content = json.dumps(
+            {"error": {"code": "service_unavailable", "message": "Overloaded"}}
+        ).encode("utf-8")
+        http = Mock()
+        http.post.side_effect = [overloaded, self._text_response("Résumé après 503.")]
+        sleeps = []
+        client = GeminiSummaryClient("key", http_client=http, sleep_fn=sleeps.append)
+
+        with self.assertLogs("cron_push_logger", level="WARNING") as captured:
+            summary = client.summarize_discussion("title", "body", [])
+
+        self.assertEqual(summary, "Résumé après 503.")
+        self.assertEqual(http.post.call_count, 2)
+        self.assertEqual(sleeps, [30.0])
+        self.assertFalse(client._circuit_open)
+        self.assertIn("reason=service_unavailable", "\n".join(captured.output))
+
+    def test_503_without_retry_after_uses_exponential_backoff_and_respects_budget(self):
+        overloaded = self.http_error(503)
+        overloaded._content = json.dumps({"error": {"code": "service_unavailable"}}).encode("utf-8")
+        http = Mock()
+        http.post.side_effect = [overloaded, overloaded, self._text_response("Résumé 3e essai.")]
+        sleeps = []
+        client = GeminiSummaryClient("key", http_client=http, sleep_fn=sleeps.append)
+
+        summary = client.summarize_discussion("title", "body", [])
+
+        self.assertEqual(summary, "Résumé 3e essai.")
+        self.assertEqual(http.post.call_count, 3)
+        self.assertEqual(sleeps, [5.0, 10.0])
+
+    def test_429_retry_budget_stops_second_long_sleep_and_503_long_retry_after_skips_sleep(self):
+        rate_limited = self.http_error(429, {"Retry-After": "55"})
+        rate_limited._content = json.dumps({"error": {"code": "too_many_requests"}}).encode("utf-8")
+        http_429 = Mock()
+        http_429.post.return_value = rate_limited
+        sleeps_429 = []
+        client_429 = GeminiSummaryClient("key", http_client=http_429, sleep_fn=sleeps_429.append)
+
+        with self.assertRaisesRegex(GeminiSummaryError, "HTTP 429, too_many_requests"):
+            client_429.summarize_discussion("title", "body", [])
+        self.assertEqual(http_429.post.call_count, 2)
+        self.assertEqual(sleeps_429, [56.0])
+
+        long_503 = self.http_error(503, {"Retry-After": "3600"})
+        long_503._content = json.dumps({"error": {"code": "service_unavailable"}}).encode("utf-8")
+        http_503 = Mock()
+        http_503.post.return_value = long_503
+        sleeps_503 = []
+        client_503 = GeminiSummaryClient("key", http_client=http_503, sleep_fn=sleeps_503.append)
+
+        with self.assertRaisesRegex(GeminiSummaryError, "HTTP 503, service_unavailable"):
+            client_503.summarize_discussion("title", "body", [])
+        self.assertEqual(http_503.post.call_count, 1)
+        self.assertEqual(sleeps_503, [])
+
+    def test_server_errors_open_circuit_after_retries_but_bad_request_does_not(self):
+        http = Mock()
+        http.post.side_effect = [
+            self.http_error(400),
+            self.http_error(503, {"Retry-After": "30"}),
+            self.http_error(503, {"Retry-After": "30"}),
+            self.http_error(503, {"Retry-After": "30"}),
+            self.http_error(503, {"Retry-After": "30"}),
+            self.http_error(503, {"Retry-After": "30"}),
+            self.http_error(503, {"Retry-After": "30"}),
+        ]
+        sleeps = []
+        client = GeminiSummaryClient("key", http_client=http, sleep_fn=sleeps.append)
         for status in (400, 503, 503):
             with self.assertRaisesRegex(GeminiSummaryError, f"HTTP {status}"):
                 client.summarize_discussion("title", "body", [])
         with self.assertRaisesRegex(GeminiSummaryError, "circuit is open"):
             client.summarize_discussion("title", "body", [])
-        self.assertEqual(http.post.call_count, 3)
+        self.assertEqual(http.post.call_count, 7)
+        self.assertEqual(sleeps, [30.0, 30.0, 30.0, 30.0])
 
     def test_location_unsupported_400_logs_safe_reason_and_opens_circuit_immediately(self):
         response = self.http_error(400)
@@ -162,10 +281,21 @@ class GeminiSummaryClientTests(unittest.TestCase):
     def test_error_reason_classifier_covers_allowlisted_google_errors(self):
         cases = [
             ({"error": {"message": "API key not valid."}}, "api_key_invalid"),
+            ({"error": {"code": "authentication"}}, "api_key_invalid"),
+            ({"error": {"code": "payment_required"}}, "payment_required"),
+            ({"error": {"code": "rate_limit_exceeded", "message": "Per-minute quota"}}, "rate_limit_exceeded"),
+            ({"error": {"code": "too_many_requests"}}, "too_many_requests"),
+            ({"error": {"code": "quota_exceeded"}}, "quota_exceeded"),
+            ({"error": {"code": "service_unavailable"}}, "service_unavailable"),
+            ({"error": {"code": "model_not_found"}}, "model_not_found"),
+            ({"error": {"code": "api_error"}}, "api_error"),
+            ({"error": {"code": "deadline_exceeded"}}, "deadline_exceeded"),
             ({"error": {"status": "RESOURCE_EXHAUSTED"}}, "quota_exceeded"),
             ({"error": {"status": "FAILED_PRECONDITION"}}, "failed_precondition"),
             ({"error": {"status": "PERMISSION_DENIED"}}, "permission_denied"),
             ({"error": {"status": "NOT_FOUND"}}, "not_found"),
+            ({"error": {"status": "UNAVAILABLE"}}, "service_unavailable"),
+            ({"error": {"status": "DEADLINE_EXCEEDED"}}, "deadline_exceeded"),
             ({"error": {"message": "unrecognized raw detail"}}, "unknown"),
         ]
         for payload, expected in cases:
