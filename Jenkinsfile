@@ -19,7 +19,7 @@ pipeline {
         stage('Python CI') {
             agent {
                 docker {
-                    image 'python:3.15.2'
+                    image 'python:3.15.3'
                     reuseNode true
                 }
             }
