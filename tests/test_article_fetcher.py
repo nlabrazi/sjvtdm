@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import requests
+from urllib3.exceptions import ProtocolError
 
 from utils import article_fetcher
 from utils.article_fetcher import fetch_article_text
@@ -51,6 +52,17 @@ class FetchArticleTextTests(unittest.TestCase):
         self.assertEqual(fetch_article_text("https://example.com/a", http_client=http), "")
         http.get.side_effect = requests.ConnectionError("boom")
         self.assertEqual(fetch_article_text("https://example.com/a", http_client=http), "")
+
+    def test_returns_empty_on_urllib3_protocol_error_during_body_read(self):
+        http = Mock()
+        response = make_response()
+        response.raw.read.side_effect = ProtocolError(
+            "Connection broken: IncompleteRead(16384 bytes read)"
+        )
+        http.get.return_value = response
+
+        self.assertEqual(fetch_article_text("https://example.com/a", http_client=http), "")
+        response.close.assert_called_once()
 
     def test_returns_empty_for_non_html_and_short_pages(self):
         http = Mock()
