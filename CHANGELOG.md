@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Catch raw `urllib3.exceptions.HTTPError` (such as `ProtocolError` / `IncompleteRead`) and `OSError` during `response.raw.read()` in `utils/article_fetcher.py` so dropped upstream streams fall back cleanly instead of aborting the entire digest run
+- Emit structured application logs to both file and `stdout` in `utils/logger.py` so Sentinel `run_job.sh` captures them in `cron_runner.log` and `cron-status.json` (`last_log`) for Loki and UI visibility
 - Classify official Gemini Interactions API `error.code` values (`rate_limit_exceeded`, `too_many_requests`, `quota_exceeded`, `service_unavailable`, `payment_required`, `authentication`, `model_not_found`, etc.) so transient rate limits and overloads are logged accurately and distinguished from daily quota exhaustion
 - Add bounded retries honoring `Retry-After` (capped at 65s) for transient Gemini `HTTP 429` rate limits and `HTTP 5xx` (`503`) responses instead of immediately tripping the run circuit breaker
 - Force outbound Gemini API requests over IPv4 by default (`GEMINI_FORCE_IPV4=true`) via a session-scoped `IPv4HTTPAdapter` to avoid OVH IPv6 GeoIP rejections (`User location is not supported`) without changing host-wide networking

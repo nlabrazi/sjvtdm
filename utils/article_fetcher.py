@@ -5,6 +5,7 @@ from urllib.parse import urlparse
 
 import requests
 import trafilatura
+from urllib3.exceptions import HTTPError as Urllib3HTTPError
 
 from config import HTTP_TIMEOUT_SECONDS, HTTP_USER_AGENT
 
@@ -63,7 +64,7 @@ def fetch_article_text(
             html = body.decode(encoding, errors="replace")
         finally:
             response.close()
-    except requests.RequestException as exc:
+    except (requests.RequestException, Urllib3HTTPError, OSError) as exc:
         log.warning(
             "Article fetch failed for %s: %s", parsed.hostname, type(exc).__name__
         )
