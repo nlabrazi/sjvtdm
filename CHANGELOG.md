@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Log recoverable Telegram `sendPhoto` HTTP `400` rejections at `WARNING` level in `telegram/notifier.py` when falling back to `sendMessage`, avoiding false-positive `[ERROR]` alerts in Loki / `daily_vps_report` while keeping `ERROR` logging for failed deliveries
 - Catch raw `urllib3.exceptions.HTTPError` (such as `ProtocolError` / `IncompleteRead`) and `OSError` during `response.raw.read()` in `utils/article_fetcher.py` so dropped upstream streams fall back cleanly instead of aborting the entire digest run
 - Emit structured application logs to both file and `stdout` in `utils/logger.py` so Sentinel `run_job.sh` captures them in `cron_runner.log` and `cron-status.json` (`last_log`) for Loki and UI visibility
 - Classify official Gemini Interactions API `error.code` values (`rate_limit_exceeded`, `too_many_requests`, `quota_exceeded`, `service_unavailable`, `payment_required`, `authentication`, `model_not_found`, etc.) so transient rate limits and overloads are logged accurately and distinguished from daily quota exhaustion

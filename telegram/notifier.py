@@ -112,15 +112,24 @@ def post_to_telegram(method: str, payload: dict, message: str) -> TelegramSendRe
             )
             return TelegramSendResult(success=False, retry_after=int(retry_after))
 
-        log.error(
-            "❌ Telegram %s failed (status=%s): %s",
-            method,
-            response.status_code,
-            details,
-        )
+        can_fallback = method == "sendPhoto" and response.status_code == 400
+        if can_fallback:
+            log.warning(
+                "Telegram %s failed (status=%s); retrying the article as text: %s",
+                method,
+                response.status_code,
+                details,
+            )
+        else:
+            log.error(
+                "❌ Telegram %s failed (status=%s): %s",
+                method,
+                response.status_code,
+                details,
+            )
         return TelegramSendResult(
             success=False,
-            can_fallback_to_text=method == "sendPhoto" and response.status_code == 400,
+            can_fallback_to_text=can_fallback,
         )
     except requests.Timeout:
         log.error("❌ Telegram request timed out after %s second(s).", HTTP_TIMEOUT_SECONDS)
@@ -147,7 +156,6 @@ def send_to_telegram_result(
             or not photo_result.can_fallback_to_text
         ):
             return photo_result
-        log.warning("Photo delivery failed; retrying the article as text.")
 
     return post_to_telegram("sendMessage", build_text_payload(message), message)
 
