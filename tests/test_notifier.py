@@ -138,6 +138,7 @@ class NotifierTests(unittest.TestCase):
                 side_effect=[photo_error, text_success],
             ) as post,
             patch("telegram.notifier.log.warning") as warning,
+            patch("telegram.notifier.log.error") as error,
         ):
             result = notifier.send_to_telegram_result(
                 "Résumé",
@@ -149,6 +150,37 @@ class NotifierTests(unittest.TestCase):
         self.assertTrue(post.call_args_list[0].args[0].endswith("/sendPhoto"))
         self.assertTrue(post.call_args_list[1].args[0].endswith("/sendMessage"))
         warning.assert_called_once()
+        error.assert_not_called()
+
+    @patch("telegram.notifier.BOT_TOKEN", "token")
+    @patch("telegram.notifier.CHAT_ID", "chat")
+    def test_failed_text_fallback_after_photo_400_logs_error(self):
+        photo_error = build_mock_response(
+            status_code=400,
+            json_data={"ok": False, "description": "Bad Request: failed to get HTTP URL content"},
+        )
+        text_error = build_mock_response(
+            status_code=400,
+            json_data={"ok": False, "description": "Bad Request: can't parse entities"},
+        )
+
+        with (
+            patch(
+                "telegram.notifier.SESSION.post",
+                side_effect=[photo_error, text_error],
+            ) as post,
+            patch("telegram.notifier.log.warning") as warning,
+            patch("telegram.notifier.log.error") as error,
+        ):
+            result = notifier.send_to_telegram_result(
+                "Résumé",
+                image_url="https://images.example/unavailable.jpg",
+            )
+
+        self.assertFalse(result.success)
+        self.assertEqual(post.call_count, 2)
+        warning.assert_called_once()
+        error.assert_called_once()
 
     @patch("telegram.notifier.BOT_TOKEN", "token")
     @patch("telegram.notifier.CHAT_ID", "chat")
